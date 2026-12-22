@@ -2,8 +2,7 @@
 The purpose of this function is to download the CSV data (by calling another function), parse it, enrich the data, and
 load the contents within the SQL database.
 
-This function is called multiple times throughout the application. It's called by an "init" function and also set
-as a scheduled task by itself.
+The default configurations seed a fixed list. CSV imports require an explicit load route.
 */
 package main
 
@@ -12,10 +11,12 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tarmac-project/example-airport-lookup-go/internal/sqlwrite"
 	airportpkg "github.com/tarmac-project/example-airport-lookup-go/pkg/airport"
 	"github.com/tarmac-project/example-airport-lookup-go/pkg/airport/parsers/csv"
 	sdk "github.com/tarmac-project/sdk"
 	functionsdk "github.com/tarmac-project/sdk/function"
+	"github.com/tarmac-project/sdk/kv"
 	"github.com/tarmac-project/sdk/logging"
 	sdksql "github.com/tarmac-project/sdk/sql"
 )
@@ -26,6 +27,7 @@ type Function struct {
 	logging  logging.Client
 	function functionsdk.Client
 	sql      sdksql.Client
+	cache    kv.Client
 }
 
 type loadSummary struct {
@@ -82,19 +84,24 @@ func (f *Function) Handler(_ []byte) ([]byte, error) {
 		f.logging.Warn("Parsed zero airport records from CSV data")
 	}
 
+	write := sqlwrite.New(f.sql)
 	success := 0
 	failure := 0
 	for _, airport := range airports {
 		query := buildAirportUpsertQuery(airport)
 		f.logging.Trace(fmt.Sprintf("Executing query: %s", query))
 
-		_, err := f.sql.Exec(query)
+		err := write(query)
 		if err != nil {
 			f.logging.Debug(fmt.Sprintf("Failed to execute query - %s", err))
 			failure++
 			continue
 		}
 		success++
+		// An import can replace an airport that was already served from the seed.
+		if err := f.cache.Delete(airport.LocalCode); err != nil {
+			return nil, fmt.Errorf("airport %s saved but cache invalidation failed: %w", airport.LocalCode, err)
+		}
 	}
 	f.logging.Info(fmt.Sprintf("Executed %d queries successfully, %d failures", success, failure))
 	summary := marshalLoadSummary(loadSummary{
@@ -215,6 +222,10 @@ func Initialize() {
 		return
 	}
 
+	f.cache, err = kv.New(kv.Config{SDKConfig: cfg})
+	if err != nil {
+		return
+	}
 	f.sql, err = sdksql.New(sdksql.Config{
 		SDKConfig: cfg,
 	})

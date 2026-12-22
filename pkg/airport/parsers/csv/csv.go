@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/tarmac-project/example-airport-lookup-go/pkg/airport"
 )
@@ -35,6 +36,7 @@ func (p *Parser) Parse() ([]airport.Airport, error) {
 
 	// Create a slice of Airports
 	var airports []airport.Airport
+	localCode := 14 // Original headerless layout.
 
 	// Read each line of the CSV file
 	for {
@@ -49,7 +51,14 @@ func (p *Parser) Parse() ([]airport.Airport, error) {
 		}
 
 		// Convert the record to an Airport
-		a, err := RecordToAirport(rec)
+		if rec[0] == "id" {
+			localCode = slices.Index(rec, "local_code")
+			if localCode < 0 {
+				return nil, fmt.Errorf("missing local_code column")
+			}
+			continue
+		}
+		a, err := recordToAirport(rec, localCode)
 		if err != nil {
 			// Skip any record level errors
 			continue
@@ -64,8 +73,12 @@ func (p *Parser) Parse() ([]airport.Airport, error) {
 
 // RecordToAirport converts a CSV record to an Airport.
 func RecordToAirport(rec []string) (airport.Airport, error) {
+	return recordToAirport(rec, 14)
+}
+
+func recordToAirport(rec []string, localCode int) (airport.Airport, error) {
 	// Check minimum length
-	if len(rec) < 15 {
+	if len(rec) < 15 || localCode >= len(rec) {
 		return airport.Airport{}, ErrNotEnoughFields
 	}
 
@@ -79,7 +92,7 @@ func RecordToAirport(rec []string) (airport.Airport, error) {
 		Continent:    rec[7],
 		ISOCountry:   rec[8],
 		ISORegion:    rec[9],
-		LocalCode:    rec[14],
+		LocalCode:    rec[localCode],
 		Municipality: rec[10],
 		Name:         rec[3],
 		Type:         rec[2],

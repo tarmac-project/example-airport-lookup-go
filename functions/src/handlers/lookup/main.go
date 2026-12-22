@@ -53,7 +53,7 @@ func (f *Function) Handler(payload []byte) ([]byte, error) {
 	}
 
 	cache, err := f.kv.Get(validatedLocalCode)
-	if err == nil && len(cache) > 0 {
+	if err == nil && fastjson.GetString(cache, "local_code") == validatedLocalCode {
 		return successResponse("cache", string(cache)), nil
 	}
 	if err != nil {
@@ -93,13 +93,18 @@ func (f *Function) queryAirport(localCode string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sql_query: %w", err)
 	}
-	if len(data.Data) == 0 {
+	// Tarmac encodes a nil SQL result slice as JSON null.
+	if len(data.Data) == 0 || string(data.Data) == "null" || string(data.Data) == "[]" {
 		return nil, fmt.Errorf("sql_query: airport not found")
 	}
 
 	decoded, err := decodeData(data.Data)
 	if err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
+	}
+
+	if decoded["local_code"] == "" {
+		return nil, fmt.Errorf("decode: missing airport code")
 	}
 
 	airport := airportRecord{
@@ -233,7 +238,8 @@ func validateLocalCode(localCode string) (string, error) {
 		return "", fmt.Errorf("local_code must match [A-Za-z0-9] and be 1-8 characters")
 	}
 
-	return localCode, nil
+	// Redis keys must match the uppercase codes written by seed and load.
+	return strings.ToUpper(localCode), nil
 }
 
 // decodeData decodes the data from the database and returns a map of the fields

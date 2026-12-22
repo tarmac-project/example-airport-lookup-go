@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/tarmac-project/example-airport-lookup-go/internal/sqlwrite"
 	sdk "github.com/tarmac-project/sdk"
 	functionsdk "github.com/tarmac-project/sdk/function"
 	"github.com/tarmac-project/sdk/logging"
@@ -61,12 +62,8 @@ func (f *Function) createTable() error {
     status VARCHAR(255),
     PRIMARY KEY (local_code)
   );`
-	_, err := f.sql.Exec(query)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	write := sqlwrite.New(f.sql)
+	return write(query)
 }
 
 func (f *Function) seedBaselineData() ([]byte, error) {

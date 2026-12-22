@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tarmac-project/example-airport-lookup-go/internal/sqlwrite"
 	sdk "github.com/tarmac-project/sdk"
 	"github.com/tarmac-project/sdk/logging"
 	sdksql "github.com/tarmac-project/sdk/sql"
@@ -291,12 +292,13 @@ func escapeSQL(v string) string {
 func (f *Function) Handler(_ []byte) ([]byte, error) {
 	f.logging.Info("US primary airport seed starting")
 
+	write := sqlwrite.New(f.sql)
 	success := 0
 	failure := 0
 	for _, airport := range primaryUSAirports {
 		query := buildSeedUpsertQuery(airport)
 
-		if _, err := f.sql.Exec(query); err != nil {
+		if err := write(query); err != nil {
 			f.logging.Debug(fmt.Sprintf("Failed upsert for %s - %s", airport.LocalCode, err))
 			failure++
 			continue

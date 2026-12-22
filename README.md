@@ -11,84 +11,89 @@ Tarmac lets you create small, testable logic, handles non-functional requirement
 
 ## Airport Lookup API
 
-This project is a collection of functions that provide a simple API to look up details of Airports worldwide. These functions are WebAssembly modules that the Tarmac application server will run.
+Five Go modules compile to WebAssembly guests. Each uses the standalone
+[Go SDK](https://github.com/tarmac-project/sdk) and imports only the capabilities
+it needs. The data guests share a SQL helper and the loader uses the local CSV
+parser. Their relative module replacements require the complete repository.
 
-The table below describes each function and its purpose.
+| Guest | Role |
+|---|---|
+| `handlers/lookup` | Reads Redis first, then queries MySQL and caches the result. |
+| `data/init` | Creates the airports table and calls seed at startup. |
+| `data/seed` | Upserts 20 US airports at startup and hourly. |
+| `data/load` | Calls fetch, parses CSV and upserts airport records. |
+| `data/fetch` | Downloads the OurAirports CSV over HTTPS. |
 
-| Function | Description |
-|----------|-------------|
-| handlers/lookup | This function is the main API handler. It receives a POST request and returns the airport details. It first looks up the airport data in its Key:Value cache and, if not found, searches the SQL database. |
-| data/init | This function initializes the SQL database and triggers the load function. |
-| data/load | This function calls the fetch function parses the CSV data and stores it in the SQL database. |
-| data/fetch | This function downloads the airport data CSV file. |
+The default configurations use the fixed seed. Neither exposes a CSV import
+endpoint. In [monolith mode](config/tarmac-monolith.json), one Tarmac process
+runs init, seed and lookup. In split mode, [data-manager](config/tarmac-data-manager.json)
+runs init and seed while [lookup](config/tarmac-lookup.json) serves requests
+against the same database.
 
-Currently, this project showcases two deployment models: a set of microservices where the API traffic is split from the data management tasks or as a single monolith.
+## Build and verify
 
-### Monolith
+Use Go 1.25 or newer, Docker with Linux containers, Python 3.9 or newer,
+curl and OpenSSL with `-addext`. Docker and Go must use the same CPU
+architecture. On Linux, the race detector in `make tests` requires cgo
+(`CGO_ENABLED=1`) and a C compiler such as GCC or Clang on your `PATH`.
+Run these commands from the root of the repository.
 
-In the monolith model, all functions run within a single application instance called lookup. This single lookup service will perform all tasks.
-
-```
-               +----------------------------+                
-               | Lookup                     |                
-               | +---------+                |                
-               | |data/init|                |  +------------+
-               | +----+----+                +-->SQL Database|
-               |      |                     |  +------------+
-               | +----v----+                |                
-               | |data/load|                |                
-               | +----+----+                |                
-               |      |        +----------+ |                
-               |      +-------->data/fetch| |                
-               |               +----------+ |                
-               |                            |                
-+----------+   | +---------------+          |  +---------+   
-|API Client+---+->handlers/lookup|          +-->K/V Cache|   
-+----------+   | +---------------+          |  +---------+   
-               |                            |                
-               +----------------------------+                
-```
- 
-### Microservices
-
-In the microservices model, API traffic is handled by a lookup service. This service is the frontend API layer; it serves client requests by first looking up the Airport data in its Key:Value cache and, if not found, searching the SQL database.
-
-A second data-manager service is a backend management process. Its job is to manage the Airport data by periodically downloading and storing it within the SQL database.
-
-```
-               +------------------------------+              
-               |Data Manager                  |              
-               |   +---------+                |              
-               |   |data/init|                |              
-               |   +----+----+                |              
-               |        |                     |              
-               |   +----v----+                |              
-               |   |data/load|                |              
-               |   +----+----+                |              
-               |        |        +----------+ |              
-               |        +-------->data/fetch| |              
-               |                 +----------+ |              
-               |                              |              
-               +-----+-----------------+------+              
-                     |                 |                     
-                +----v----+     +------v-----+               
-                |K/V Cache|     |SQL Database|               
-                +----^----+     +------^-----+               
-                     |                 |                     
-               +-----+-----------------+------+              
-               |Lookup                        |              
-+----------+   | +--------------+             |              
-|API Client+---+->handler/lookup|             |              
-+----------+   | +--------------+             |              
-               |                              |              
-               +------------------------------+              
+```sh
+set -e
+make tests
+make lint  # requires golangci-lint
+make build
+tmp=$(mktemp -d)
+curl -fLsS https://raw.githubusercontent.com/davidmegginson/ourairports-data/94e1aa5ecf4c882269de48952bcabd4f00deee78/airports.csv -o "$tmp/airports.csv"
+git clone https://github.com/tarmac-project/tarmac.git "$tmp/runtime"
+for rev in b3dba280bb471e8d802265c07c736f1cb584d8f0 76b1f6599b0d5244c4063932d9a2924956557b62
+do
+  git -C "$tmp/runtime" checkout --detach "$rev"
+  (cd "$tmp/runtime" && CGO_ENABLED=0 GOOS=linux go build -o "$tmp/tarmac" ./cmd/tarmac)
+  python3 tests/sdk_smoke.py "$tmp/tarmac" "$tmp/airports.csv"
+done
 ```
 
-The microservices model provides faster and more consistent API response times, as the lookup service no longer has the overhead of downloading the airport data and loading that data into the database.
+The same TinyGo 0.38.0 guests run on [Tarmac v0.10.0](https://github.com/tarmac-project/tarmac/releases/tag/v0.10.0)
+and [upstream revision 76b1f65](https://github.com/tarmac-project/tarmac/commit/76b1f6599b0d5244c4063932d9a2924956557b62).
+The release only registers `sql.query`. Writers switch to that callback
+when the host explicitly reports a missing `sql.exec`. Fetch ignores the
+incompatible HTTP header map on both hosts and verifies the body by SHA-256.
+
+Each run starts fresh MySQL and Redis containers on private networks without
+publishing ports. The test pauses each dependency separately in split mode
+and checks recovery without restarting Tarmac. A third configuration adds
+a temporary load route, disables periodic seeding and serves the downloaded
+snapshot over HTTPS at its original hostname inside Docker. The test removes
+its containers and networks on exit.
+
+### Importing the snapshot
+
+The fetch guest requires HTTP 200 and the exact bytes of the pinned
+[OurAirports snapshot](https://github.com/davidmegginson/ourairports-data/tree/94e1aa5ecf4c882269de48952bcabd4f00deee78).
+Set `APP_HTTP_CLIENT_MAX_RESPONSE_BODY_SIZE=16777216` on the importing
+runtime. The 10 MiB default cuts off the 12,791,881-byte file. A digest
+mismatch stops the import before any writes. To update the snapshot, change
+the revision and digest in fetch and the smoke test, then check the new
+column layout and expected counts.
+
+Of 86,592 rows, 50,379 have no local code. The other 36,213 upserts produce
+34,717 distinct keys. Local codes can repeat across countries. The last row
+wins, so a code such as LAX can identify a different airport after import.
+The test compares every stored column with an independent CSV parse.
+
+Run imports without concurrent lookups or seed jobs, with a dedicated Redis
+cache shared by the importer and lookup service. Each upsert invalidates the
+matching cached record. Imports are not atomic. If a write or invalidation
+fails, restore the dependency and rerun the same snapshot before serving
+traffic. After import, serve traffic with the lookup-only configuration.
+Keep the data manager stopped. Even with periodic seeding disabled, running
+init again overwrites imported rows with seed data. If init runs, replay the
+import offline before resuming traffic.
 
 ## Running the service
 
-To run the microservices deployment, use the following command:
+For an interactive split deployment, run the following command. The Compose files use the moving `unstable` runtime image and fixed container names and ports, including port 80 for lookup.
 
 ```console
 $ make run
@@ -98,8 +103,10 @@ This project leverages Docker Compose to run the services and their dependencies
 
 ```console
 $ curl -X POST http://localhost/ -d '{"local_code": "PHX"}'
-{"local_code": "PHX", "name": "Phoenix Sky Harbor International Airport", "country": "US", "emoji": "🇺🇸", "type": "large_airport", "type_emoji": "✈️", "status": "open"}
+{"ok":true,"source":"sql","airport":{"local_code":"PHX","name":"Phoenix Sky Harbor International Airport","country":"US","emoji":"🇺🇸","type":"large_airport","type_emoji":"🛫","status":"open"}}
 ```
+
+Repeat the request to see `"source":"cache"`. Check `ok` even on HTTP 200. An unknown code returns `ok: false` with stage `sql_query` and error `airport not found`.
 
 ### Non-Functionals
 
@@ -117,7 +124,7 @@ The health end-point reflects the liveness of this service. The logic behind thi
 
 ##### `/ready`
 
-The ready end-point reflects the readiness of this service. The logic behind this end-point is to validate that all service dependencies are up and accessible. If everything is up and ready, a 200 OK is returned.
+The pinned runtime checks maintenance mode and the configured key-value store. Verify MySQL separately with an uncached lookup.
 
 #### Observability
 

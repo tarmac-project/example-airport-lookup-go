@@ -371,3 +371,17 @@ func TestParseAirport(t *testing.T) {
 		})
 	}
 }
+
+func TestCurrentAirportColumns(t *testing.T) {
+	const header = "id,ident,type,name,latitude_deg,longitude_deg,elevation_ft,continent,iso_country,iso_region,municipality,scheduled_service,icao_code,iata_code,gps_code,local_code,home_link,wikipedia_link,keywords\n"
+	parser, err := New(bytes.NewBufferString(header +
+		"1,KPHX,large_airport,Phoenix,0,0,0,NA,US,US-AZ,Phoenix,yes,KPHX,PHX,KPHX,PHX,,,\n" +
+		"2,TEST,heliport,No code,0,0,0,NA,US,US-AZ,Phoenix,no,,,TEST,,,,\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parser.Parse()
+	if err != nil || len(got) != 1 || got[0].LocalCode != "PHX" {
+		t.Fatalf("expected only PHX, got %v, %v", got, err)
+	}
+}
